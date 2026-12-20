@@ -57,6 +57,16 @@ struct SignInView: View {
                         }
                     }
 
+                    if let confirmation = session.accountDeletionMessage {
+                        Label(confirmation, systemImage: "checkmark.circle.fill")
+                            .font(.system(size: 14, weight: .medium, design: .rounded))
+                            .foregroundStyle(FieldNoteStyle.ink)
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(FieldNoteStyle.card, in: RoundedRectangle(cornerRadius: 14))
+                            .accessibilityElement(children: .combine)
+                    }
+
                     if let message = session.errorMessage {
                         Text(message)
                             .font(.system(size: 13, weight: .medium, design: .rounded))

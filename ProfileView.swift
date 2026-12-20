@@ -11,6 +11,7 @@ struct ProfileView: View {
     @State private var height = ""
     @State private var goal = ""
     @State private var busy = false
+    @State private var showingDeleteAccount = false
     @State private var message: String?
     @StateObject private var billing = BillingManager()
 
@@ -154,6 +155,22 @@ struct ProfileView: View {
                                 SectionEyebrow(text: "Your data")
                                 Text("Your check-ins, measurements, notes and progress photos are private to your account.")
                                     .font(.system(size: 13, design: .rounded)).lineSpacing(4).foregroundStyle(FieldNoteStyle.ink)
+                                Divider().overlay(FieldNoteStyle.line)
+                                Button(role: .destructive) {
+                                    showingDeleteAccount = true
+                                } label: {
+                                    HStack {
+                                        Label("Delete account", systemImage: "trash")
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                    }
+                                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(FieldNoteStyle.clay)
+                                    .padding(.vertical, 12)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(busy || session.isDeletingAccount)
                             }
                         }
 
@@ -175,14 +192,20 @@ struct ProfileView: View {
             }
             .toolbarBackground(FieldNoteStyle.paper, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
+            .sheet(isPresented: $showingDeleteAccount) {
+                DeleteAccountView()
+                    .environmentObject(session)
+            }
             .onAppear {
                 billing.onEntitlementUpdated = { entitlement in
+                    guard session.isSignedIn, !session.isDeletingAccount else { return }
                     session.premiumEntitlement = entitlement
                     session.updateWidgetData()
                 }
                 hydrate()
                 Task { await session.refreshPremiumEntitlement() }
             }
+            .onDisappear { billing.onEntitlementUpdated = nil }
         }
     }
 
@@ -231,6 +254,108 @@ struct ProfileView: View {
 
     private var earliestAllowedBirthDate: Date {
         Calendar.current.date(byAdding: .year, value: -120, to: .now) ?? .distantPast
+    }
+}
+
+private struct DeleteAccountView: View {
+    @EnvironmentObject private var session: AppSession
+    @Environment(\.dismiss) private var dismiss
+    @State private var password = ""
+    @State private var deleting = false
+    @State private var deletionError: String?
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                FieldNoteBackground()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        Label("Delete your account", systemImage: "exclamationmark.triangle")
+                            .font(.system(size: 25, weight: .bold, design: .rounded))
+                            .foregroundStyle(FieldNoteStyle.clay)
+                        Text("This permanently deletes your FieldNote account, profile, check-ins, measurements, notes, progress photos and insights. You will be signed out. This cannot be undone.")
+                            .font(.system(size: 15, design: .rounded))
+                            .foregroundStyle(FieldNoteStyle.ink)
+
+                        FieldNotePanel(padding: 16) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text("Apple subscriptions")
+                                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(FieldNoteStyle.ink)
+                                Text("If you subscribe to FieldNote Plus through Apple, deleting your FieldNote account does not cancel your subscription. Apple may continue charging you until you cancel it. You can manage or cancel it before or after deleting your account.")
+                                    .font(.system(size: 13, design: .rounded))
+                                    .foregroundStyle(FieldNoteStyle.muted)
+                                Link("Manage Apple subscriptions", destination: URL(string: "https://apps.apple.com/account/subscriptions/")!)
+                                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(FieldNoteStyle.accent)
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 9) {
+                            Text("Confirm your current password")
+                                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                                .foregroundStyle(FieldNoteStyle.ink)
+                            SecureField("Password", text: $password)
+                                .textContentType(.password)
+                                .profileInputStyle()
+                                .disabled(deleting)
+                        }
+
+                        if let deletionError {
+                            Text(deletionError)
+                                .font(.system(size: 13, design: .rounded))
+                                .foregroundStyle(FieldNoteStyle.clay)
+                                .accessibilityLabel("Account deletion error: \(deletionError)")
+                        }
+
+                        Button(role: .destructive, action: delete) {
+                            HStack {
+                                Spacer()
+                                if deleting { ProgressView().tint(.white) }
+                                Text(deleting ? "Deleting account…" : "Permanently delete account")
+                                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                                Spacer()
+                            }
+                            .padding(.vertical, 15)
+                            .foregroundStyle(.white)
+                            .background(Color.red.opacity(0.9), in: RoundedRectangle(cornerRadius: 15))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(deleting || password.isEmpty)
+                        .opacity(deleting || password.isEmpty ? 0.6 : 1)
+                    }
+                    .padding(22)
+                }
+                .scrollDismissesKeyboard(.interactively)
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Cancel") { dismiss() }
+                        .disabled(deleting)
+                        .foregroundStyle(FieldNoteStyle.accent)
+                }
+            }
+            .toolbarBackground(FieldNoteStyle.paper, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .interactiveDismissDisabled(deleting)
+        }
+    }
+
+    private func delete() {
+        guard !deleting, !password.isEmpty else { return }
+        let suppliedPassword = password
+        password = ""
+        deletionError = nil
+        deleting = true
+        Task {
+            defer { deleting = false }
+            do {
+                try await session.deleteAccount(password: suppliedPassword)
+                dismiss()
+            } catch {
+                deletionError = error.localizedDescription
+            }
+        }
     }
 }
 

@@ -5,10 +5,16 @@ final class APIClient {
     private let baseURL = URL(string: "https://fn.drkflm.co.za/api/v1")!
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
+    private let networkSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: configuration)
+    }()
 
     private init() {}
 
-    func request<T: Decodable>(_ path: String, method: String = "GET", body: Data? = nil, authenticated: Bool = true, retryAuth: Bool = true) async throws -> T {
+    func request<T: Decodable>(_ path: String, method: String = "GET", body: Data? = nil, authenticated: Bool = true, retryAuth: Bool = true, retryToken: String? = nil) async throws -> T {
         var request = URLRequest(url: makeURL(path))
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -16,19 +22,21 @@ final class APIClient {
             request.httpBody = body
             request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         }
-        if authenticated, let token = KeychainStore.read() {
+        let requestToken = authenticated ? (retryToken ?? KeychainStore.read()) : nil
+        if let token = requestToken {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await networkSession.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw APIError(message: "The server response was unavailable.") }
         if http.statusCode == 401, authenticated, retryAuth {
+            let refreshedToken: String
             do {
-                _ = try await refresh()
+                refreshedToken = try await refresh(expectedToken: requestToken)
             } catch {
-                KeychainStore.clear()
+                KeychainStore.clear(ifMatching: requestToken)
                 throw APIError(message: "Your session expired. Please sign in again.")
             }
-            return try await self.request(path, method: method, body: body, authenticated: true, retryAuth: false)
+            return try await self.request(path, method: method, body: body, authenticated: true, retryAuth: false, retryToken: refreshedToken)
         }
         guard (200..<300).contains(http.statusCode) else {
             let problem = try? decoder.decode(Problem.self, from: data)
@@ -38,18 +46,20 @@ final class APIClient {
         catch { throw APIError(message: "The server returned data the app could not read.") }
     }
 
-    func requestVoid(_ path: String, method: String = "POST", body: Data? = nil, retryAuth: Bool = true) async throws {
+    func requestVoid(_ path: String, method: String = "POST", body: Data? = nil, retryAuth: Bool = true, retryToken: String? = nil) async throws {
         var request = URLRequest(url: makeURL(path))
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let body { request.httpBody = body; request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
-        if let token = KeychainStore.read() { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let requestToken = retryToken ?? KeychainStore.read()
+        if let token = requestToken { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        let (data, response) = try await networkSession.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw APIError(message: "The server response was unavailable.") }
         if http.statusCode == 401, retryAuth {
-            do { _ = try await refresh() }
-            catch { KeychainStore.clear(); throw APIError(message: "Your session expired. Please sign in again.") }
-            try await requestVoid(path, method: method, body: body, retryAuth: false)
+            let refreshedToken: String
+            do { refreshedToken = try await refresh(expectedToken: requestToken) }
+            catch { KeychainStore.clear(ifMatching: requestToken); throw APIError(message: "Your session expired. Please sign in again.") }
+            try await requestVoid(path, method: method, body: body, retryAuth: false, retryToken: refreshedToken)
             return
         }
         guard (200..<300).contains(http.statusCode) else {
@@ -78,7 +88,7 @@ final class APIClient {
         return try await request("billing/verify", method: "POST", body: body)
     }
     func deleteEntry(id: String) async throws { try await requestVoid("entries/\(id)", method: "DELETE") }
-    func uploadPhoto(jpegData: Data, retryAuth: Bool = true) async throws -> PhotoUpload {
+    func uploadPhoto(jpegData: Data, retryAuth: Bool = true, retryToken: String? = nil) async throws -> PhotoUpload {
         let boundary = "FieldNote-\(UUID().uuidString)"
         var body = Data()
         body.append(Data("--\(boundary)\r\n".utf8))
@@ -90,13 +100,15 @@ final class APIClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        if let token = KeychainStore.read() { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let requestToken = retryToken ?? KeychainStore.read()
+        if let token = requestToken { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        let (data, response) = try await networkSession.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw APIError(message: "The server response was unavailable.") }
         if http.statusCode == 401, retryAuth {
-            do { _ = try await refresh() }
-            catch { KeychainStore.clear(); throw APIError(message: "Your session expired. Please sign in again.") }
-            return try await uploadPhoto(jpegData: jpegData, retryAuth: false)
+            let refreshedToken: String
+            do { refreshedToken = try await refresh(expectedToken: requestToken) }
+            catch { KeychainStore.clear(ifMatching: requestToken); throw APIError(message: "Your session expired. Please sign in again.") }
+            return try await uploadPhoto(jpegData: jpegData, retryAuth: false, retryToken: refreshedToken)
         }
         guard (200..<300).contains(http.statusCode) else {
             let problem = try? decoder.decode(Problem.self, from: data)
@@ -105,17 +117,19 @@ final class APIClient {
         return try decoder.decode(PhotoUpload.self, from: data)
     }
 
-    func photoData(path: String, retryAuth: Bool = true) async throws -> Data {
+    func photoData(path: String, retryAuth: Bool = true, retryToken: String? = nil) async throws -> Data {
         let encodedPath = path.split(separator: "/").map { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) ?? String($0) }.joined(separator: "/")
         var request = URLRequest(url: makeURL("photos/\(encodedPath)"))
         request.setValue("image/*", forHTTPHeaderField: "Accept")
-        if let token = KeychainStore.read() { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let requestToken = retryToken ?? KeychainStore.read()
+        if let token = requestToken { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        let (data, response) = try await networkSession.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw APIError(message: "The photo response was unavailable.") }
         if http.statusCode == 401, retryAuth {
-            do { _ = try await refresh() }
-            catch { KeychainStore.clear(); throw APIError(message: "Your session expired. Please sign in again.") }
-            return try await photoData(path: path, retryAuth: false)
+            let refreshedToken: String
+            do { refreshedToken = try await refresh(expectedToken: requestToken) }
+            catch { KeychainStore.clear(ifMatching: requestToken); throw APIError(message: "Your session expired. Please sign in again.") }
+            return try await photoData(path: path, retryAuth: false, retryToken: refreshedToken)
         }
         guard (200..<300).contains(http.statusCode) else {
             let problem = try? decoder.decode(Problem.self, from: data)
@@ -142,9 +156,46 @@ final class APIClient {
         KeychainStore.clear()
     }
 
-    private func refresh() async throws -> String {
-        let rotated: TokenResponse = try await request("auth/refresh", method: "POST", authenticated: true, retryAuth: false)
-        try KeychainStore.save(rotated.access_token)
+    // The deletion endpoint responds with 204 only after the account is deleted.
+    // Never treat an accepted request (202) or an arbitrary success page as deletion.
+    func deleteAccount(password: String) async throws {
+        guard let token = KeychainStore.read() else {
+            throw APIError(message: "Please sign in again before deleting your account.")
+        }
+        var request = URLRequest(url: makeURL("auth/delete-account"))
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try encoder.encode(AccountDeletionCredentials(password: password))
+        let (data, response) = try await networkSession.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw APIError(message: "The server response was unavailable. Account deletion could not be confirmed.")
+        }
+        guard http.statusCode == 204, http.url == request.url else {
+            let problem = try? decoder.decode(Problem.self, from: data)
+            let fallback = http.statusCode == 401
+                ? "Your session expired. Sign out and sign in again before deleting your account."
+                : "Account deletion could not be confirmed (\(http.statusCode)). Please try again."
+            throw APIError(message: problem?.detail ?? problem?.title ?? fallback, code: problem?.code, statusCode: http.statusCode)
+        }
+    }
+
+    private func refresh(expectedToken: String?) async throws -> String {
+        guard let token = expectedToken, KeychainStore.read() == token else {
+            throw APIError(message: "Your session changed. Please try again.")
+        }
+        var request = URLRequest(url: makeURL("auth/refresh"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await networkSession.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw APIError(message: "Your session expired. Please sign in again.")
+        }
+        let rotated = try decoder.decode(TokenResponse.self, from: data)
+        // A response started before deletion must never recreate a cleared session.
+        try KeychainStore.replace(rotated.access_token, ifMatching: token)
         return rotated.access_token
     }
 
@@ -157,6 +208,7 @@ final class APIClient {
     }
 }
 
+private struct AccountDeletionCredentials: Encodable { let password: String }
 private struct Credentials: Encodable { let email: String; let password: String }
 private struct ApplePurchaseVerification: Encodable { let store: String; let signed_transaction: String }
 

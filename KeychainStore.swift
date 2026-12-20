@@ -5,7 +5,15 @@ enum KeychainStore {
     private static let service = "co.za.drkflm.fieldnote"
     private static let account = "access-token"
 
+    private static let lock = NSLock()
+
     static func read() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return readUnlocked()
+    }
+
+    private static func readUnlocked() -> String? {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: service,
                                     kSecAttrAccount as String: account,
@@ -18,6 +26,21 @@ enum KeychainStore {
     }
 
     static func save(_ token: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try saveUnlocked(token)
+    }
+
+    static func replace(_ token: String, ifMatching previousToken: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard readUnlocked() == previousToken else {
+            throw APIError(message: "Your session changed. Please try again.")
+        }
+        try saveUnlocked(token)
+    }
+
+    private static func saveUnlocked(_ token: String) throws {
         let data = Data(token.utf8)
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: service,
@@ -36,6 +59,19 @@ enum KeychainStore {
     }
 
     static func clear() {
+        lock.lock()
+        defer { lock.unlock() }
+        clearUnlocked()
+    }
+
+    static func clear(ifMatching token: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let token, readUnlocked() == token else { return }
+        clearUnlocked()
+    }
+
+    private static func clearUnlocked() {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: service,
                                     kSecAttrAccount as String: account]

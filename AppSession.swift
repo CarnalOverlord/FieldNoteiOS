@@ -85,6 +85,17 @@ final class AppSession: ObservableObject {
         updateWidgetData()
     }
 
+    func deleteAccount() async throws {
+        try await APIClient.shared.deleteAccount()
+        KeychainStore.clear()
+        dashboardData = nil
+        entries = []
+        profile = nil
+        premiumEntitlement = nil
+        isSignedIn = false
+        updateWidgetData()
+    }
+
     func updateWidgetData() {
         guard isSignedIn else {
             WidgetShared.save(weight: nil, heightCm: nil, date: nil, bodyFatPct: nil, bodyFatIsEstimate: false, isPremium: false, weightHistory: [])

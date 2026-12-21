@@ -1,4 +1,5 @@
 import SwiftUI
+import StoreKit
 
 struct ProfileView: View {
     @EnvironmentObject private var session: AppSession
@@ -12,6 +13,8 @@ struct ProfileView: View {
     @State private var goal = ""
     @State private var busy = false
     @State private var message: String?
+    @State private var showDeleteConfirmation = false
+    @State private var accountActionMessage: String?
     @StateObject private var billing = BillingManager()
 
     var body: some View {
@@ -141,10 +144,12 @@ struct ProfileView: View {
                                 }
                                 Button("Restore purchases") { Task { await billing.restore() } }
                                     .font(.system(size: 12, weight: .medium, design: .rounded)).foregroundStyle(FieldNoteStyle.accent)
+                                Button("Manage subscription") { Task { await openSubscriptionManagement() } }
+                                    .font(.system(size: 12, weight: .medium, design: .rounded)).foregroundStyle(FieldNoteStyle.accent)
                                 if let billingMessage = billing.message {
                                     Text(billingMessage).font(.system(size: 11, design: .monospaced)).foregroundStyle(FieldNoteStyle.muted)
                                 }
-                                Text("Payment is charged to your Apple Account. Manage or cancel your subscription in Settings.")
+                                Text("Payment is charged to your Apple Account. You can manage or cancel your subscription here.")
                                     .font(.system(size: 10, design: .monospaced)).lineSpacing(2).foregroundStyle(FieldNoteStyle.muted)
                             }
                         }
@@ -164,6 +169,18 @@ struct ProfileView: View {
                                 .frame(maxWidth: .infinity).padding(.vertical, 14)
                         }
                         .buttonStyle(.plain)
+
+                        Button(role: .destructive) { showDeleteConfirmation = true } label: {
+                            Text("Delete account and all data")
+                                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                .foregroundStyle(FieldNoteStyle.clay)
+                                .frame(maxWidth: .infinity).padding(.vertical, 14)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(busy)
+                        if let accountActionMessage {
+                            Text(accountActionMessage).font(.system(size: 11, design: .monospaced)).foregroundStyle(FieldNoteStyle.clay)
+                        }
                     }
                     .padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 30)
                 }
@@ -175,6 +192,12 @@ struct ProfileView: View {
             }
             .toolbarBackground(FieldNoteStyle.paper, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
+            .confirmationDialog("Delete your account?", isPresented: $showDeleteConfirmation, titleVisibility: .visible) {
+                Button("Delete account and all data", role: .destructive) { Task { await deleteAccount() } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This permanently deletes your account and its data. This action cannot be undone.")
+            }
             .onAppear {
                 billing.onEntitlementUpdated = { entitlement in
                     session.premiumEntitlement = entitlement
@@ -223,6 +246,26 @@ struct ProfileView: View {
         }
         height = profile.height_cm.map { String($0) } ?? ""
         goal = profile.goal_weight_kg.map { String($0) } ?? ""
+    }
+
+    private func deleteAccount() async {
+        busy = true
+        accountActionMessage = nil
+        do {
+            try await session.deleteAccount()
+            dismiss()
+        } catch {
+            accountActionMessage = error.localizedDescription
+        }
+        busy = false
+    }
+
+    private func openSubscriptionManagement() async {
+        do {
+            try await AppStore.showManageSubscriptions(in: UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        } catch {
+            accountActionMessage = "Subscription management is unavailable right now. Open Settings > Apple Account > Subscriptions to manage it."
+        }
     }
 
     private var latestAllowedBirthDate: Date {

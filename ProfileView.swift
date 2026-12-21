@@ -149,7 +149,7 @@ struct ProfileView: View {
                                 if let billingMessage = billing.message {
                                     Text(billingMessage).font(.system(size: 11, design: .monospaced)).foregroundStyle(FieldNoteStyle.muted)
                                 }
-                                Text("Payment is charged to your Apple Account. You can manage or cancel your subscription here.")
+                                Text("Deleting your FieldNote account does not cancel Apple billing. Manage or cancel renewal in Settings > Apple Account > Subscriptions.")
                                     .font(.system(size: 10, design: .monospaced)).lineSpacing(2).foregroundStyle(FieldNoteStyle.muted)
                             }
                         }

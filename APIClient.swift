@@ -78,7 +78,7 @@ final class APIClient {
         return try await request("billing/verify", method: "POST", body: body)
     }
     func deleteEntry(id: String) async throws { try await requestVoid("entries/\(id)", method: "DELETE") }
-    func deleteAccount() async throws { try await requestVoid("account", method: "DELETE") }
+    func deleteAccount() async throws { try await requestVoid("auth/account", method: "DELETE") }
     func uploadPhoto(jpegData: Data, retryAuth: Bool = true) async throws -> PhotoUpload {
         let boundary = "FieldNote-\(UUID().uuidString)"
         var body = Data()

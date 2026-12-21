@@ -261,8 +261,12 @@ struct ProfileView: View {
     }
 
     private func openSubscriptionManagement() async {
+        guard let windowScene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            accountActionMessage = "Subscription management is unavailable right now. Open Settings > Apple Account > Subscriptions to manage it."
+            return
+        }
         do {
-            try await AppStore.showManageSubscriptions(in: UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            try await AppStore.showManageSubscriptions(in: windowScene)
         } catch {
             accountActionMessage = "Subscription management is unavailable right now. Open Settings > Apple Account > Subscriptions to manage it."
         }
